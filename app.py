@@ -65,7 +65,7 @@ def exit_strategy(df, exit_bars=3, use_trailing_stop=False, stop_pct=0.02):
 def run_backtest(symbol: str, start_date: str, end_date: str, wick_ratio: float,
                 volume_multiplier: float, exit_bars: int = 3,
                 use_trailing_stop: bool = False, stop_pct: float = 0.02,
-                timeframe: str = "1d"):
+                timeframe: str = "1d", trade_direction: str = "short"):
     try:
         print(f"Backtesting: {start_date} to {end_date}")
         
@@ -122,7 +122,7 @@ def run_backtest(symbol: str, start_date: str, end_date: str, wick_ratio: float,
         # 模擬交易
         equity = 10000  # 初始資金
         total_equity = 10000  # 累積權益
-        position = 0    # 持倉數量 (負數表示做空)
+        position = 0    # 持倉數量 (正數表示做多，負數表示做空)
         entry_price = 0 # 進場價格
         entry_time = None  # 進場時間
         bars_since_entry = 0  # 自進場以來的K線數
@@ -153,7 +153,18 @@ def run_backtest(symbol: str, start_date: str, end_date: str, wick_ratio: float,
             exit_signal = False
             exit_reason = ""
             
-            if position < 0:  # 做空倉位
+            if position > 0:  # 做多倉位
+                # 固定K線數出場
+                if bars_since_entry >= exit_bars:
+                    exit_signal = True
+                    exit_reason = f"固定{exit_bars}天出場"
+                
+                # 追蹤止損出場 (對做多來說，價格下跌是止損)
+                elif use_trailing_stop and row['close'] < entry_price * (1 - stop_pct/100):
+                    exit_signal = True
+                    exit_reason = "追蹤止損出場"
+            
+            elif position < 0:  # 做空倉位
                 # 固定K線數出場
                 if bars_since_entry >= exit_bars:
                     exit_signal = True
@@ -166,12 +177,39 @@ def run_backtest(symbol: str, start_date: str, end_date: str, wick_ratio: float,
             
             # 處理進出場
             if position == 0 and row['signal'] == 1:
-                # 看到Top Wick信號做空 (賣出)
-                position = -100  # 假設賣空 100 股
-                entry_price = row['close']
-                entry_time = i
+                if trade_direction == "long":
+                    # 做多 (買入)
+                    position = 100  # 假設買入 100 股
+                    entry_price = row['close']
+                    entry_time = i
+                    bars_since_entry = 0
+                else:  # trade_direction == "short"
+                    # 做空 (賣出)
+                    position = -100  # 假設賣空 100 股
+                    entry_price = row['close']
+                    entry_time = i
+                    bars_since_entry = 0
+            
+            elif position > 0 and exit_signal:  # 做多倉位出場
+                # 出場 (賣出)
+                # 計算本次交易盈虧
+                profit = position * (row['close'] - entry_price)  # 做多盈利 = 賣出價 - 買入價
+                total_equity += profit
+                
+                position = 0
+                sell_points.append({
+                    'timestamp': i,
+                    'open': row['open'],
+                    'high': row['high'],
+                    'low': row['low'],
+                    'close': row['close'],
+                    'volume': row['volume'],
+                    'reason': exit_reason,
+                    'profit': profit
+                })
                 bars_since_entry = 0
-            elif position < 0 and exit_signal:
+            
+            elif position < 0 and exit_signal:  # 做空倉位出場
                 # 出場 (買回)
                 # 計算本次交易盈虧
                 profit = -position * (entry_price - row['close'])  # 做空盈利 = 賣出價 - 買回價
@@ -191,8 +229,11 @@ def run_backtest(symbol: str, start_date: str, end_date: str, wick_ratio: float,
                 bars_since_entry = 0
             
             # 更新權益
-            if position < 0:
-                # 做空倉位的當前價值 = 初始資金 + 做空盈利 (賣出價 - 當前價)
+            if position > 0:
+                # 做多倉位的當前價值 = 總權益 + 做多盈利 (當前價 - 買入價)
+                current_equity = total_equity + position * (row['close'] - entry_price)
+            elif position < 0:
+                # 做空倉位的當前價值 = 總權益 + 做空盈利 (賣出價 - 當前價)
                 current_equity = total_equity + (-position) * (entry_price - row['close'])
             else:
                 current_equity = total_equity
@@ -251,7 +292,7 @@ def plot_equity_with_signals(equity_curve: pd.Series, signal_points: pd.DataFram
     return fig
 
 # Gradio介面
-def gradio_interface(symbol, start_date, end_date, wick_ratio, volume_multiplier, exit_bars=3, use_trailing_stop=False, stop_pct=0.02, timeframe="1d"):
+def gradio_interface(symbol, start_date, end_date, wick_ratio, volume_multiplier, exit_bars=3, use_trailing_stop=False, stop_pct=0.02, timeframe="1d", trade_direction="short"):
     try:
         # 驗證輸入
         if not symbol or not start_date or not end_date:
@@ -268,7 +309,7 @@ def gradio_interface(symbol, start_date, end_date, wick_ratio, volume_multiplier
         # 執行回測
         equity_curve, signal_points, sell_points = run_backtest(
             symbol, start_date, end_date, wick_ratio, volume_multiplier,
-            exit_bars, use_trailing_stop, stop_pct, timeframe
+            exit_bars, use_trailing_stop, stop_pct, timeframe, trade_direction
         )
         
         # 計算回測統計數據
@@ -339,9 +380,12 @@ with gr.Blocks() as demo:
                               info="業界常用範圍：0.3-0.5，較低值檢測更多信號")
         volume_multiplier = gr.Slider(label="成交量大於過去平均倍數", minimum=0.5, maximum=5.0, step=0.1, value=1.3,
                                     info="業界常用範圍：1.2-1.5")
-        gr.Markdown("""
-        **注意：Top Wick 是看跌信號，本策略會在出現信號時做空（賣出），等待價格下跌後買回平倉獲利**
-        """)
+        trade_direction = gr.Radio(
+            label="交易方向",
+            choices=["long", "short"],
+            value="short",
+            info="long: 做多(買入)，short: 做空(賣出)。Top Wick 通常是看跌信號，適合做空。"
+        )
     
     with gr.Tab("出場設定"):
         exit_bars = gr.Slider(label="固定K線數出場", minimum=1, maximum=20, step=1, value=3,
@@ -365,7 +409,7 @@ with gr.Blocks() as demo:
     btn = gr.Button("開始回測")
     btn.click(
         fn=gradio_interface,
-        inputs=[symbol, start_date, end_date, wick_ratio, volume_multiplier, exit_bars, use_trailing_stop, stop_pct, timeframe],
+        inputs=[symbol, start_date, end_date, wick_ratio, volume_multiplier, exit_bars, use_trailing_stop, stop_pct, timeframe, trade_direction],
         outputs=[output_plot, output_table, output_stats]
     )
 
