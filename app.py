@@ -6,6 +6,12 @@ import plotly.graph_objects as go
 
 # 定義偵測Top Wick且附加成交量篩選的Signal函式
 def detect_top_wick_with_volume(df: pd.DataFrame, wick_ratio: float = 0.4, volume_multiplier: float = 1.3, min_range: float = 0.001) -> pd.Series:
+    """
+    偵測上影線且成交量放大的K線
+    
+    Top Wick (上影線) 是一種看跌信號，表示價格在當天曾經上漲，但最終收盤價較低，
+    通常被視為賣壓增加的跡象，預示著可能的下跌趨勢。
+    """
     body = np.abs(df['close'] - df['open'])
     upper_wick = df['high'] - df[['open', 'close']].max(axis=1)
     lower_wick = df[['open', 'close']].min(axis=1) - df['low']
@@ -29,6 +35,9 @@ def detect_top_wick_with_volume(df: pd.DataFrame, wick_ratio: float = 0.4, volum
 def top_wick_strategy(df, wick_ratio=0.4, volume_multiplier=1.3):
     """
     偵測上影線且成交量放大的策略
+    
+    Top Wick 策略是一種做空策略，當出現上影線形態時，表示可能即將下跌，
+    此時應該做空（賣出），等待價格下跌後再買回平倉獲利。
     """
     signals = detect_top_wick_with_volume(df, wick_ratio, volume_multiplier)
     return signals
@@ -112,7 +121,8 @@ def run_backtest(symbol: str, start_date: str, end_date: str, wick_ratio: float,
         
         # 模擬交易
         equity = 10000  # 初始資金
-        position = 0    # 持倉數量
+        total_equity = 10000  # 累積權益
+        position = 0    # 持倉數量 (負數表示做空)
         entry_price = 0 # 進場價格
         entry_time = None  # 進場時間
         bars_since_entry = 0  # 自進場以來的K線數
@@ -136,33 +146,37 @@ def run_backtest(symbol: str, start_date: str, end_date: str, wick_ratio: float,
         # 再進行交易模擬
         for i, row in df.iterrows():
             # 如果持有倉位，增加持倉天數計數
-            if position > 0:
+            if position != 0:
                 bars_since_entry += 1
             
             # 檢查是否應該出場
             exit_signal = False
             exit_reason = ""
             
-            if position > 0:
+            if position < 0:  # 做空倉位
                 # 固定K線數出場
                 if bars_since_entry >= exit_bars:
                     exit_signal = True
                     exit_reason = f"固定{exit_bars}天出場"
                 
-                # 追蹤止損出場
-                elif use_trailing_stop and row['exit'] == 1:
+                # 追蹤止損出場 (對做空來說，價格上漲是止損)
+                elif use_trailing_stop and row['close'] > entry_price * (1 + stop_pct/100):
                     exit_signal = True
                     exit_reason = "追蹤止損出場"
             
             # 處理進出場
             if position == 0 and row['signal'] == 1:
-                # 進場
-                position = 100  # 假設買入 100 股
+                # 看到Top Wick信號做空 (賣出)
+                position = -100  # 假設賣空 100 股
                 entry_price = row['close']
                 entry_time = i
                 bars_since_entry = 0
-            elif position > 0 and exit_signal:
-                # 出場
+            elif position < 0 and exit_signal:
+                # 出場 (買回)
+                # 計算本次交易盈虧
+                profit = -position * (entry_price - row['close'])  # 做空盈利 = 賣出價 - 買回價
+                total_equity += profit
+                
                 position = 0
                 sell_points.append({
                     'timestamp': i,
@@ -171,17 +185,19 @@ def run_backtest(symbol: str, start_date: str, end_date: str, wick_ratio: float,
                     'low': row['low'],
                     'close': row['close'],
                     'volume': row['volume'],
-                    'reason': exit_reason
+                    'reason': exit_reason,
+                    'profit': profit
                 })
                 bars_since_entry = 0
             
             # 更新權益
-            if position > 0:
-                equity = 10000 + position * (row['close'] - entry_price)
+            if position < 0:
+                # 做空倉位的當前價值 = 初始資金 + 做空盈利 (賣出價 - 當前價)
+                current_equity = total_equity + (-position) * (entry_price - row['close'])
             else:
-                equity = 10000
+                current_equity = total_equity
             
-            equity_curve[i] = equity
+            equity_curve[i] = current_equity
         
         # 輸出檢測到的信號數量
         print(f"檢測到 {len(signal_points)} 個 Top Wick 信號")
@@ -277,7 +293,9 @@ def gradio_interface(symbol, start_date, end_date, wick_ratio, volume_multiplier
         
         if not sell_points.empty:
             sell_points = sell_points.copy()
-            sell_points['類型'] = sell_points.apply(lambda x: f"出場信號 ({x.get('reason', '')})" if 'reason' in x else '出場信號', axis=1)
+            sell_points['類型'] = sell_points.apply(
+                lambda x: f"出場信號 ({x.get('reason', '')}, 盈利: {x.get('profit', 0):.2f})"
+                if 'reason' in x else '出場信號', axis=1)
         
         # 合併表格
         all_points = pd.concat([signal_points, sell_points]).sort_values('timestamp') if not (signal_points.empty and sell_points.empty) else pd.DataFrame()
@@ -321,6 +339,9 @@ with gr.Blocks() as demo:
                               info="業界常用範圍：0.3-0.5，較低值檢測更多信號")
         volume_multiplier = gr.Slider(label="成交量大於過去平均倍數", minimum=0.5, maximum=5.0, step=0.1, value=1.3,
                                     info="業界常用範圍：1.2-1.5")
+        gr.Markdown("""
+        **注意：Top Wick 是看跌信號，本策略會在出現信號時做空（賣出），等待價格下跌後買回平倉獲利**
+        """)
     
     with gr.Tab("出場設定"):
         exit_bars = gr.Slider(label="固定K線數出場", minimum=1, maximum=20, step=1, value=3,
