@@ -37,21 +37,20 @@ def top_wick_strategy(df, wick_ratio=0.4, volume_multiplier=1.3):
 def exit_strategy(df, exit_bars=3, use_trailing_stop=False, stop_pct=0.02):
     """
     出場策略：固定K線數出場或追蹤止損
+    注意：這個函數只是生成可能的出場信號，實際出場會在交易模擬中處理
     """
-    # 基本的固定 bar 出場
-    fixed_bar_exit = pd.Series([1 if i % exit_bars == 0 else 0 for i in range(len(df))])
+    # 創建一個全為0的Series
+    exit_signals = pd.Series(0, index=df.index)
     
-    if not use_trailing_stop:
-        return fixed_bar_exit
+    # 這裡不再使用固定位置的出場信號，而是在交易模擬中計算
     
-    # 如果啟用追蹤止損
-    trailing_stop = pd.Series(0, index=df.index)
-    for i in range(1, len(df)):
-        if df['close'].iloc[i] < df['close'].iloc[i-1] * (1 - stop_pct/100):
-            trailing_stop.iloc[i] = 1
+    # 如果啟用追蹤止損，生成止損信號
+    if use_trailing_stop:
+        for i in range(1, len(df)):
+            if df['close'].iloc[i] < df['close'].iloc[i-1] * (1 - stop_pct/100):
+                exit_signals.iloc[i] = 1
     
-    # 結合兩種出場策略
-    return (fixed_bar_exit | trailing_stop).astype(int)
+    return exit_signals
 
 # 定義回測與結果顯示流程
 def run_backtest(symbol: str, start_date: str, end_date: str, wick_ratio: float,
@@ -72,7 +71,7 @@ def run_backtest(symbol: str, start_date: str, end_date: str, wick_ratio: float,
             print(f"警告：yfinance 對分鐘級數據有限制，通常只能獲取最近 7-60 天的數據")
             # 如果是分鐘級數據，可以嘗試縮短時間範圍
             from datetime import datetime, timedelta
-            end_dt = datetime.strptime(end_date, "%Y-%m-%d")
+            end_dt = datetime.strptime(end_date, "%Yn-%m-%d")
             start_dt = end_dt - timedelta(days=60)  # 嘗試獲取最近 60 天的數據
             adjusted_start = start_dt.strftime("%Y-%m-%d")
             print(f"自動調整時間範圍：{adjusted_start} 到 {end_date}")
@@ -115,6 +114,8 @@ def run_backtest(symbol: str, start_date: str, end_date: str, wick_ratio: float,
         equity = 10000  # 初始資金
         position = 0    # 持倉數量
         entry_price = 0 # 進場價格
+        entry_time = None  # 進場時間
+        bars_since_entry = 0  # 自進場以來的K線數
         
         equity_curve = pd.Series(index=df.index)
         signal_points = []
@@ -134,11 +135,33 @@ def run_backtest(symbol: str, start_date: str, end_date: str, wick_ratio: float,
         
         # 再進行交易模擬
         for i, row in df.iterrows():
+            # 如果持有倉位，增加持倉天數計數
+            if position > 0:
+                bars_since_entry += 1
+            
+            # 檢查是否應該出場
+            exit_signal = False
+            exit_reason = ""
+            
+            if position > 0:
+                # 固定K線數出場
+                if bars_since_entry >= exit_bars:
+                    exit_signal = True
+                    exit_reason = f"固定{exit_bars}天出場"
+                
+                # 追蹤止損出場
+                elif use_trailing_stop and row['exit'] == 1:
+                    exit_signal = True
+                    exit_reason = "追蹤止損出場"
+            
+            # 處理進出場
             if position == 0 and row['signal'] == 1:
                 # 進場
                 position = 100  # 假設買入 100 股
                 entry_price = row['close']
-            elif position > 0 and row['exit'] == 1:
+                entry_time = i
+                bars_since_entry = 0
+            elif position > 0 and exit_signal:
                 # 出場
                 position = 0
                 sell_points.append({
@@ -147,8 +170,10 @@ def run_backtest(symbol: str, start_date: str, end_date: str, wick_ratio: float,
                     'high': row['high'],
                     'low': row['low'],
                     'close': row['close'],
-                    'volume': row['volume']
+                    'volume': row['volume'],
+                    'reason': exit_reason
                 })
+                bars_since_entry = 0
             
             # 更新權益
             if position > 0:
@@ -252,7 +277,7 @@ def gradio_interface(symbol, start_date, end_date, wick_ratio, volume_multiplier
         
         if not sell_points.empty:
             sell_points = sell_points.copy()
-            sell_points['類型'] = '出場信號'
+            sell_points['類型'] = sell_points.apply(lambda x: f"出場信號 ({x.get('reason', '')})" if 'reason' in x else '出場信號', axis=1)
         
         # 合併表格
         all_points = pd.concat([signal_points, sell_points]).sort_values('timestamp') if not (signal_points.empty and sell_points.empty) else pd.DataFrame()
@@ -299,10 +324,11 @@ with gr.Blocks() as demo:
     
     with gr.Tab("出場設定"):
         exit_bars = gr.Slider(label="固定K線數出場", minimum=1, maximum=20, step=1, value=3,
-                             info="業界常用範圍：3-5 個交易日")
-        use_trailing_stop = gr.Checkbox(label="啟用追蹤止損", value=False)
-        stop_pct = gr.Slider(label="止損百分比", minimum=0.5, maximum=10.0, step=0.5, value=2.0, visible=False,
-                            info="業界常用範圍：1-3%")
+                              info="業界常用範圍：3-5 個交易日，進場後經過這麼多天就出場")
+        use_trailing_stop = gr.Checkbox(label="啟用追蹤止損", value=True,
+                                       info="啟用後，當價格下跌超過設定百分比時會觸發出場")
+        stop_pct = gr.Slider(label="止損百分比", minimum=0.5, maximum=10.0, step=0.5, value=2.0,
+                             info="業界常用範圍：1-3%，價格下跌超過這個百分比時出場")
         
         # 當啟用追蹤止損時顯示止損百分比
         use_trailing_stop.change(
