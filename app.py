@@ -120,11 +120,9 @@ def run_backtest(symbol: str, start_date: str, end_date: str, wick_ratio: float,
         signal_points = []
         sell_points = []
         
+        # 先收集所有信號點，不考慮交易邏輯
         for i, row in df.iterrows():
-            if position == 0 and row['signal'] == 1:
-                # 進場
-                position = 100  # 假設買入 100 股
-                entry_price = row['close']
+            if row['signal'] == 1:
                 signal_points.append({
                     'timestamp': i,
                     'open': row['open'],
@@ -133,6 +131,13 @@ def run_backtest(symbol: str, start_date: str, end_date: str, wick_ratio: float,
                     'close': row['close'],
                     'volume': row['volume']
                 })
+        
+        # 再進行交易模擬
+        for i, row in df.iterrows():
+            if position == 0 and row['signal'] == 1:
+                # 進場
+                position = 100  # 假設買入 100 股
+                entry_price = row['close']
             elif position > 0 and row['exit'] == 1:
                 # 出場
                 position = 0
@@ -152,6 +157,9 @@ def run_backtest(symbol: str, start_date: str, end_date: str, wick_ratio: float,
                 equity = 10000
             
             equity_curve[i] = equity
+        
+        # 輸出檢測到的信號數量
+        print(f"檢測到 {len(signal_points)} 個 Top Wick 信號")
         
         # 轉換為 DataFrame
         signal_points_df = pd.DataFrame(signal_points) if signal_points else pd.DataFrame()
