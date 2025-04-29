@@ -1,5 +1,5 @@
 gradio>=4.0
-pybroker>=0.3.7
+lib-pybroker
 pandas
 numpy
 plotly
