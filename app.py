@@ -63,10 +63,44 @@ def run_backtest(symbol: str, start_date: str, end_date: str, wick_ratio: float,
         
         # 使用 yfinance 獲取數據
         ticker = yf.Ticker(symbol)
-        df = ticker.history(start=start_date, end=end_date, interval=timeframe)
+        
+        # 檢查時間框架，如果是分鐘級數據且時間範圍過長，則提供警告
+        # yfinance 支持的時間框架
+        is_intraday = timeframe in ['1m', '2m', '5m', '15m', '30m', '60m', '90m']
+        
+        if is_intraday:
+            print(f"警告：yfinance 對分鐘級數據有限制，通常只能獲取最近 7-60 天的數據")
+            # 如果是分鐘級數據，可以嘗試縮短時間範圍
+            from datetime import datetime, timedelta
+            end_dt = datetime.strptime(end_date, "%Y-%m-%d")
+            start_dt = end_dt - timedelta(days=60)  # 嘗試獲取最近 60 天的數據
+            adjusted_start = start_dt.strftime("%Y-%m-%d")
+            print(f"自動調整時間範圍：{adjusted_start} 到 {end_date}")
+            
+            # 先嘗試用戶指定的時間範圍
+            df = ticker.history(start=start_date, end=end_date, interval=timeframe)
+            
+            # 如果數據為空，則嘗試調整後的時間範圍
+            if df.empty:
+                print(f"使用調整後的時間範圍重試...")
+                df = ticker.history(start=adjusted_start, end=end_date, interval=timeframe)
+        else:
+            # 日線或更長時間框架，直接使用指定的時間範圍
+            df = ticker.history(start=start_date, end=end_date, interval=timeframe)
         
         if df.empty:
-            raise ValueError(f"無法獲取 {symbol} 的數據，請檢查股票代碼和日期範圍")
+            # 嘗試使用日線數據
+            if is_intraday:
+                print(f"無法獲取 {symbol} 的分鐘級數據，嘗試使用日線數據...")
+                df = ticker.history(start=start_date, end=end_date, interval="1d")
+                if not df.empty:
+                    print(f"成功獲取 {symbol} 的日線數據，共 {len(df)} 條記錄")
+                    timeframe = "1d"  # 更新時間框架
+            
+        if df.empty:
+            raise ValueError(f"無法獲取 {symbol} 的數據，請檢查股票代碼和日期範圍。美股分鐘級數據通常只有最近 7-60 天可用。")
+        else:
+            print(f"成功獲取 {symbol} 的 {timeframe} 數據，共 {len(df)} 條記錄，時間範圍：{df.index[0]} 到 {df.index[-1]}")
         
         # 確保列名符合我們的預期
         df.columns = [col.lower() for col in df.columns]
@@ -168,7 +202,7 @@ def plot_equity_with_signals(equity_curve: pd.Series, signal_points: pd.DataFram
     return fig
 
 # Gradio介面
-def gradio_interface(symbol, start_date, end_date, wick_ratio, volume_multiplier, exit_bars=5, use_trailing_stop=False, stop_pct=0.02, timeframe="5m"):
+def gradio_interface(symbol, start_date, end_date, wick_ratio, volume_multiplier, exit_bars=5, use_trailing_stop=False, stop_pct=0.02, timeframe="1d"):
     try:
         # 驗證輸入
         if not symbol or not start_date or not end_date:
@@ -239,10 +273,15 @@ with gr.Blocks() as demo:
     """)
     
     with gr.Tab("基本設定"):
-        symbol = gr.Textbox(label="股票代碼 (如: AAPL)", value="AAPL")
-        start_date = gr.Textbox(label="開始日期 (yyyy-mm-dd)", value="2024-01-01")
-        end_date = gr.Textbox(label="結束日期 (yyyy-mm-dd)", value="2024-04-01")
-        timeframe = gr.Dropdown(label="時間框架", choices=["1m", "5m", "15m", "30m", "1h", "1d"], value="5m")
+        symbol = gr.Textbox(label="股票代碼 (如: AAPL, 2330.TW)", value="AAPL")
+        start_date = gr.Textbox(label="開始日期 (yyyy-mm-dd)", value="2025-01-01")
+        end_date = gr.Textbox(label="結束日期 (yyyy-mm-dd)", value="2025-04-28")
+        timeframe = gr.Dropdown(
+            label="時間框架",
+            choices=["1m", "2m", "5m", "15m", "30m", "60m", "90m", "1d", "5d", "1wk", "1mo", "3mo"],
+            value="1d",
+            info="注意：分鐘級數據(1m-90m)通常只有最近 7-60 天可用"
+        )
     
     with gr.Tab("進場設定"):
         wick_ratio = gr.Slider(label="上影線比例門檻", minimum=0.1, maximum=1.0, step=0.05, value=0.6)
