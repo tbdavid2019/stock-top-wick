@@ -149,7 +149,15 @@ def gradio_interface(symbol, start_date, end_date, wick_ratio, volume_multiplier
     try:
         # 驗證輸入
         if not symbol or not start_date or not end_date:
-            return "請填寫所有必要欄位", None, "回測失敗"
+            # 創建一個空的圖表而不是返回字符串
+            empty_fig = go.Figure()
+            empty_fig.add_annotation(
+                text="請填寫所有必要欄位",
+                xref="paper", yref="paper",
+                x=0.5, y=0.5, showarrow=False,
+                font=dict(size=20)
+            )
+            return empty_fig, pd.DataFrame(), "回測失敗"
         
         # 執行回測
         equity_curve, signal_points, sell_points = run_backtest(
@@ -189,7 +197,17 @@ def gradio_interface(symbol, start_date, end_date, wick_ratio, volume_multiplier
     except Exception as e:
         import traceback
         error_details = traceback.format_exc()
-        return f"發生錯誤: {str(e)}\n\n詳細資訊:\n{error_details}", None, "回測失敗"
+        
+        # 創建一個包含錯誤信息的圖表
+        error_fig = go.Figure()
+        error_fig.add_annotation(
+            text=f"發生錯誤: {str(e)}",
+            xref="paper", yref="paper",
+            x=0.5, y=0.5, showarrow=False,
+            font=dict(size=14, color="red")
+        )
+        
+        return error_fig, pd.DataFrame(), f"回測失敗: {str(e)}"
 
 with gr.Blocks() as demo:
     gr.Markdown("""
