@@ -1,8 +1,8 @@
 import pandas as pd
 import numpy as np
 import gradio as gr
-from pybroker import Strategy, AlgoRunner, YFinance
-from pybroker.algos import Signal
+from pybroker import Strategy, YFinance
+# 不需要 AlgoRunner，PyBroker 直接使用 Strategy 執行回測
 import plotly.graph_objects as go
 
 # 定義偵測Top Wick且附加成交量篩選的Signal函式
@@ -26,54 +26,84 @@ def detect_top_wick_with_volume(df: pd.DataFrame, wick_ratio: float = 0.6, volum
     )
     return condition.astype(int)
 
-# 定義交易策略（標記進場與賣出點）
-def create_strategy(wick_ratio: float = 0.6, volume_multiplier: float = 1.5, exit_bars: int = 5, use_trailing_stop: bool = False, stop_pct: float = 0.02) -> Strategy:
-    strategy = Strategy("TopWickWithVolumeDetector")
-
-    @strategy.signal
-    def top_wick_signal(df):
-        return detect_top_wick_with_volume(df, wick_ratio=wick_ratio, volume_multiplier=volume_multiplier)
-
-    @strategy.long_exit
-    def exit_strategy(df):
-        # 基本的固定 bar 出場
-        fixed_bar_exit = pd.Series([1 if i % exit_bars == 0 else 0 for i in range(len(df))])
+# 定義交易策略執行函數
+def exec_fn(ctx, wick_ratio: float = 0.6, volume_multiplier: float = 1.5, exit_bars: int = 5, use_trailing_stop: bool = False, stop_pct: float = 0.02):
+    # 獲取當前 K 線數據
+    df = ctx.data
+    
+    # 計算上影線條件
+    condition = detect_top_wick_with_volume(df, wick_ratio=wick_ratio, volume_multiplier=volume_multiplier)
+    
+    # 如果符合條件，進場做多
+    if condition.iloc[-1] == 1:
+        ctx.buy_shares = 100  # 假設買入 100 股
+    
+    # 計算持倉時間
+    if hasattr(ctx, 'position_bars') and ctx.position_bars is not None:
+        ctx.position_bars += 1
+    elif ctx.long_pos():
+        ctx.position_bars = 1
+    else:
+        ctx.position_bars = None
+    
+    # 出場條件
+    if ctx.long_pos() and ctx.position_bars is not None:
+        # 固定 bar 出場
+        if ctx.position_bars >= exit_bars:
+            ctx.sell_all_shares()
+            ctx.position_bars = None
         
-        if not use_trailing_stop:
-            return fixed_bar_exit
-        
-        # 如果啟用追蹤止損
-        trailing_stop = pd.Series(0, index=df.index)
-        for i in range(1, len(df)):
-            if df['close'].iloc[i] < df['close'].iloc[i-1] * (1 - stop_pct/100):
-                trailing_stop.iloc[i] = 1
-        
-        # 結合兩種出場策略
-        return (fixed_bar_exit | trailing_stop).astype(int)
-
-    return strategy
+        # 追蹤止損
+        elif use_trailing_stop and df['close'].iloc[-1] < df['close'].iloc[-2] * (1 - stop_pct/100):
+            ctx.sell_all_shares()
+            ctx.position_bars = None
 
 # 定義回測與結果顯示流程
 def run_backtest(symbol: str, start_date: str, end_date: str, wick_ratio: float,
                 volume_multiplier: float, exit_bars: int = 5,
                 use_trailing_stop: bool = False, stop_pct: float = 0.02,
                 timeframe: str = "5m"):
+    # 設置數據源
     data_source = YFinance()
-    strategy = create_strategy(wick_ratio, volume_multiplier, exit_bars, use_trailing_stop, stop_pct)
-    runner = AlgoRunner(data_source)
-
-    result = runner.run(
-        strategy,
-        symbols=[symbol],
-        start=start_date,
-        end=end_date,
-        timeframe=timeframe,
-        indicators=[],
-        use_cache=True,
-    )
-    equity_curve = result.metrics.equity_curve
-    signal_points = result.signals[result.signals['top_wick_signal'] == 1]
-    sell_points = result.signals[result.signals['exit_strategy'] == 1]
+    
+    # 創建策略
+    strategy = Strategy(data_source, start_date=start_date, end_date=end_date)
+    
+    # 創建執行函數的包裝器，傳入參數
+    def exec_fn_wrapper(ctx):
+        return exec_fn(ctx, wick_ratio, volume_multiplier, exit_bars, use_trailing_stop, stop_pct)
+    
+    # 添加執行函數到策略
+    strategy.add_execution(exec_fn_wrapper, [symbol])
+    
+    # 執行回測
+    result = strategy.backtest(warmup=20, timeframe=timeframe)
+    
+    # 獲取權益曲線
+    equity_curve = result.equity_curve
+    
+    # 從結果中提取交易記錄
+    trades = result.trades
+    
+    # 創建信號點和出場點的 DataFrame
+    signal_points = pd.DataFrame({
+        'timestamp': [trade.entry_time for trade in trades],
+        'open': [trade.entry_price for trade in trades],
+        'high': [trade.entry_price for trade in trades],  # 假設值
+        'low': [trade.entry_price for trade in trades],   # 假設值
+        'close': [trade.entry_price for trade in trades],
+        'volume': [0 for _ in trades]  # 假設值
+    }) if trades else pd.DataFrame()
+    
+    sell_points = pd.DataFrame({
+        'timestamp': [trade.exit_time for trade in trades if trade.exit_time is not None],
+        'open': [trade.exit_price for trade in trades if trade.exit_time is not None],
+        'high': [trade.exit_price for trade in trades if trade.exit_time is not None],
+        'low': [trade.exit_price for trade in trades if trade.exit_time is not None],
+        'close': [trade.exit_price for trade in trades if trade.exit_time is not None],
+        'volume': [0 for trade in trades if trade.exit_time is not None]
+    }) if any(trade.exit_time is not None for trade in trades) else pd.DataFrame()
+    
     return equity_curve, signal_points, sell_points
 
 # 畫圖：含 Top Wick 和 Sell 標記的 Plotly 圖
