@@ -1,8 +1,7 @@
 import pandas as pd
 import numpy as np
 import gradio as gr
-from pybroker import Strategy, YFinance
-# 不需要 AlgoRunner，PyBroker 直接使用 Strategy 執行回測
+import yfinance as yf  # 使用標準的 yfinance 庫
 import plotly.graph_objects as go
 
 # 定義偵測Top Wick且附加成交量篩選的Signal函式
@@ -62,12 +61,17 @@ def run_backtest(symbol: str, start_date: str, end_date: str, wick_ratio: float,
     try:
         print(f"Backtesting: {start_date} to {end_date}")
         
-        # 獲取數據
-        data_source = YFinance()
-        df = data_source.fetch(symbols=[symbol], start=start_date, end=end_date, timeframe=timeframe)
+        # 使用 yfinance 獲取數據
+        ticker = yf.Ticker(symbol)
+        df = ticker.history(start=start_date, end=end_date, interval=timeframe)
         
         if df.empty:
             raise ValueError(f"無法獲取 {symbol} 的數據，請檢查股票代碼和日期範圍")
+        
+        # 確保列名符合我們的預期
+        df.columns = [col.lower() for col in df.columns]
+        if 'adj close' in df.columns:
+            df = df.rename(columns={'adj close': 'adj_close'})
         
         # 計算信號
         df['signal'] = top_wick_strategy(df, wick_ratio, volume_multiplier)
@@ -110,6 +114,8 @@ def run_backtest(symbol: str, start_date: str, end_date: str, wick_ratio: float,
             # 更新權益
             if position > 0:
                 equity = 10000 + position * (row['close'] - entry_price)
+            else:
+                equity = 10000
             
             equity_curve[i] = equity
         
