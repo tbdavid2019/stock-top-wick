@@ -5,7 +5,7 @@ import yfinance as yf  # 使用標準的 yfinance 庫
 import plotly.graph_objects as go
 
 # 定義偵測Top Wick且附加成交量篩選的Signal函式
-def detect_top_wick_with_volume(df: pd.DataFrame, wick_ratio: float = 0.6, volume_multiplier: float = 1.5, min_range: float = 0.001) -> pd.Series:
+def detect_top_wick_with_volume(df: pd.DataFrame, wick_ratio: float = 0.4, volume_multiplier: float = 1.3, min_range: float = 0.001) -> pd.Series:
     body = np.abs(df['close'] - df['open'])
     upper_wick = df['high'] - df[['open', 'close']].max(axis=1)
     lower_wick = df[['open', 'close']].min(axis=1) - df['low']
@@ -26,7 +26,7 @@ def detect_top_wick_with_volume(df: pd.DataFrame, wick_ratio: float = 0.6, volum
     return condition.astype(int)
 
 # 定義交易策略函數
-def top_wick_strategy(df, wick_ratio=0.6, volume_multiplier=1.5):
+def top_wick_strategy(df, wick_ratio=0.4, volume_multiplier=1.3):
     """
     偵測上影線且成交量放大的策略
     """
@@ -34,7 +34,7 @@ def top_wick_strategy(df, wick_ratio=0.6, volume_multiplier=1.5):
     return signals
 
 # 定義出場策略函數
-def exit_strategy(df, exit_bars=5, use_trailing_stop=False, stop_pct=0.02):
+def exit_strategy(df, exit_bars=3, use_trailing_stop=False, stop_pct=0.02):
     """
     出場策略：固定K線數出場或追蹤止損
     """
@@ -55,9 +55,9 @@ def exit_strategy(df, exit_bars=5, use_trailing_stop=False, stop_pct=0.02):
 
 # 定義回測與結果顯示流程
 def run_backtest(symbol: str, start_date: str, end_date: str, wick_ratio: float,
-                volume_multiplier: float, exit_bars: int = 5,
+                volume_multiplier: float, exit_bars: int = 3,
                 use_trailing_stop: bool = False, stop_pct: float = 0.02,
-                timeframe: str = "5m"):
+                timeframe: str = "1d"):
     try:
         print(f"Backtesting: {start_date} to {end_date}")
         
@@ -210,7 +210,7 @@ def plot_equity_with_signals(equity_curve: pd.Series, signal_points: pd.DataFram
     return fig
 
 # Gradio介面
-def gradio_interface(symbol, start_date, end_date, wick_ratio, volume_multiplier, exit_bars=5, use_trailing_stop=False, stop_pct=0.02, timeframe="1d"):
+def gradio_interface(symbol, start_date, end_date, wick_ratio, volume_multiplier, exit_bars=3, use_trailing_stop=False, stop_pct=0.02, timeframe="1d"):
     try:
         # 驗證輸入
         if not symbol or not start_date or not end_date:
@@ -286,19 +286,23 @@ with gr.Blocks() as demo:
         end_date = gr.Textbox(label="結束日期 (yyyy-mm-dd)", value="2025-04-28")
         timeframe = gr.Dropdown(
             label="時間框架",
-            choices=["1m", "2m", "5m", "15m", "30m", "60m", "90m", "1d", "5d", "1wk", "1mo", "3mo"],
+            choices=["1d", "5d", "1wk", "1mo", "3mo"],
             value="1d",
-            info="注意：分鐘級數據(1m-90m)通常只有最近 7-60 天可用"
+            info="Top Wick 策略在日線及以上時間框架效果最佳"
         )
     
     with gr.Tab("進場設定"):
-        wick_ratio = gr.Slider(label="上影線比例門檻", minimum=0.1, maximum=1.0, step=0.05, value=0.6)
-        volume_multiplier = gr.Slider(label="成交量大於過去平均倍數", minimum=0.5, maximum=5.0, step=0.1, value=1.5)
+        wick_ratio = gr.Slider(label="上影線比例門檻", minimum=0.1, maximum=1.0, step=0.05, value=0.4,
+                              info="業界常用範圍：0.3-0.5，較低值檢測更多信號")
+        volume_multiplier = gr.Slider(label="成交量大於過去平均倍數", minimum=0.5, maximum=5.0, step=0.1, value=1.3,
+                                    info="業界常用範圍：1.2-1.5")
     
     with gr.Tab("出場設定"):
-        exit_bars = gr.Slider(label="固定K線數出場", minimum=1, maximum=20, step=1, value=5)
+        exit_bars = gr.Slider(label="固定K線數出場", minimum=1, maximum=20, step=1, value=3,
+                             info="業界常用範圍：3-5 個交易日")
         use_trailing_stop = gr.Checkbox(label="啟用追蹤止損", value=False)
-        stop_pct = gr.Slider(label="止損百分比", minimum=0.5, maximum=10.0, step=0.5, value=2.0, visible=False)
+        stop_pct = gr.Slider(label="止損百分比", minimum=0.5, maximum=10.0, step=0.5, value=2.0, visible=False,
+                            info="業界常用範圍：1-3%")
         
         # 當啟用追蹤止損時顯示止損百分比
         use_trailing_stop.change(
