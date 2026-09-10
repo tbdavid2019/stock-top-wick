@@ -3,6 +3,7 @@ import numpy as np
 import gradio as gr
 import yfinance as yf  # 使用標準的 yfinance 庫
 import plotly.graph_objects as go
+from date_ranges import exclusive_end_date
 
 # 定義偵測Top Wick且附加成交量篩選的Signal函式
 def detect_top_wick_with_volume(df: pd.DataFrame, wick_ratio: float = 0.4, volume_multiplier: float = 1.3, min_range: float = 0.001) -> pd.Series:
@@ -80,27 +81,28 @@ def run_backtest(symbol: str, start_date: str, end_date: str, wick_ratio: float,
             print(f"警告：yfinance 對分鐘級數據有限制，通常只能獲取最近 7-60 天的數據")
             # 如果是分鐘級數據，可以嘗試縮短時間範圍
             from datetime import datetime, timedelta
-            end_dt = datetime.strptime(end_date, "%Yn-%m-%d")
+            end_dt = datetime.strptime(end_date, "%Y-%m-%d")
             start_dt = end_dt - timedelta(days=60)  # 嘗試獲取最近 60 天的數據
             adjusted_start = start_dt.strftime("%Y-%m-%d")
+            query_end = exclusive_end_date(end_date)
             print(f"自動調整時間範圍：{adjusted_start} 到 {end_date}")
             
             # 先嘗試用戶指定的時間範圍
-            df = ticker.history(start=start_date, end=end_date, interval=timeframe)
+            df = ticker.history(start=start_date, end=query_end, interval=timeframe)
             
             # 如果數據為空，則嘗試調整後的時間範圍
             if df.empty:
                 print(f"使用調整後的時間範圍重試...")
-                df = ticker.history(start=adjusted_start, end=end_date, interval=timeframe)
+                df = ticker.history(start=adjusted_start, end=query_end, interval=timeframe)
         else:
             # 日線或更長時間框架，直接使用指定的時間範圍
-            df = ticker.history(start=start_date, end=end_date, interval=timeframe)
+            df = ticker.history(start=start_date, end=exclusive_end_date(end_date), interval=timeframe)
         
         if df.empty:
             # 嘗試使用日線數據
             if is_intraday:
                 print(f"無法獲取 {symbol} 的分鐘級數據，嘗試使用日線數據...")
-                df = ticker.history(start=start_date, end=end_date, interval="1d")
+                df = ticker.history(start=start_date, end=exclusive_end_date(end_date), interval="1d")
                 if not df.empty:
                     print(f"成功獲取 {symbol} 的日線數據，共 {len(df)} 條記錄")
                     timeframe = "1d"  # 更新時間框架
