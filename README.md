@@ -17,6 +17,9 @@ Check out the configuration reference at https://huggingface.co/docs/hub/spaces-
 
 # Top Wick + Volume 偵測器（含進出場標記）
 
+> [!NOTE]
+> **核心平台整合公告**：本專案的「長上影線（Top-Wick）＋ 成交量爆量」因果偵測演算法已正式反哺整合至核心量化平台 **[888 Stock Quant Platform (`stockdata.david888.com`)](https://stockdata.david888.com/)**（API：`GET /api/v1/market/patterns/{ticker}?include_top_wick=true`）。本倉庫保留為獨立 Gradio 單策略回測視覺化工具。
+
 這是一個用於觀察 **K線長上影線（Top Wick）+ 成交量爆量** 的量化策略工具，基於 Python 的 Gradio 介面構建，並結合 yfinance 股票資料進行即時回測與視覺化分析。
 
 ## 📌 特色功能
